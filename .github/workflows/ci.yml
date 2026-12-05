@@ -19,13 +19,18 @@ on:
 jobs:
   quality:
     runs-on: ubuntu-latest
+    env:
+      UV_LOCKED: "true"
     steps:
       - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v6
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           python-version: "3.12"
+          version: "0.11.19"
+          require-checksums: true
           enable-cache: true
-      - run: uv sync --dev
+      - run: uv lock --check
+      - run: uv sync --dev --locked
       - run: make lint
       - run: make typecheck
       - run: make test
