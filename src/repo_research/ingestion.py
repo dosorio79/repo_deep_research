@@ -7,6 +7,7 @@ import os
 import re
 import subprocess
 from collections.abc import Iterator
+from contextlib import ExitStack
 from hashlib import sha256
 from pathlib import Path
 from urllib.parse import urlparse
@@ -533,7 +534,16 @@ def _files(root: Path, gitignore: PathSpec, limit: int) -> Iterator[Path]:
     pending = [root]
     while pending:
         folder = pending.pop()
-        with scan_directory(folder) as handle, os.scandir(handle) as entries:
+        with ExitStack() as stack:
+            try:
+                handle = stack.enter_context(scan_directory(folder))
+                entries = stack.enter_context(os.scandir(handle))
+            except PermissionError:
+                if folder == root:
+                    raise
+                with scan_directory(root):
+                    pass
+                continue
             for entry in entries:
                 path = folder / entry.name
                 if entry.is_dir(follow_symlinks=False):

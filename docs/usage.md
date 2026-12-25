@@ -295,6 +295,11 @@ skips Git metadata, virtual environments, caches, build outputs, `node_modules`,
 binary files, root `.gitignore` matches, and files above
 `RDR_MAX_FILE_SIZE_BYTES`.
 
+Unreadable child directories are skipped without a `skipped_files` diagnostic,
+so results may be incomplete. If access is restored for a known Git commit,
+rebuild both stores before re-ingestion; otherwise revision reuse can retain the
+incomplete index. See [setup](setup.md) for index rebuilding.
+
 Ingestion is request-driven and application-owned. The user selects a repository,
 the backend accesses a local path or clones a public GitHub URL into
 `RDR_REPOSITORY_CACHE_DIR`, supported files are parsed into typed chunks, local
