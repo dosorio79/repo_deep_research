@@ -48,7 +48,12 @@ services:
       RDR_REPOSITORY_ROOT: /repository
       RDR_FASTEMBED_CACHE_PATH: /root/.cache/fastembed
     volumes:
-      - ${REPOSITORY_PATH:-.}:/repository:ro
+      - type: bind
+        source: "${REPOSITORY_PATH:?Set REPOSITORY_PATH to an existing clean source directory}"
+        target: /repository
+        read_only: true
+        bind:
+          create_host_path: false
       - fastembed_cache:/root/.cache/fastembed
     ports:
       - "${API_PORT:-8000}:8000"

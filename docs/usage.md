@@ -2,7 +2,9 @@
 
 ## Index a Repository
 
-Start local services and ingest this repository:
+Set `REPOSITORY_PATH` in `.env` or the shell to an existing clean source
+directory outside the app checkout before starting local Compose services.
+Then ingest this repository with the local CLI:
 
 ```bash
 make services-up
