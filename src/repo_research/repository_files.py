@@ -63,7 +63,7 @@ def open_file(root: Path, path: Path) -> Iterator[BinaryIO]:
         raise ValueError(DENIED)
     if not HAS_SAFE_OPEN:
         _check_static_path(path)
-        if not path.is_file():
+        if not stat.S_ISREG(path.stat().st_mode):
             raise OSError(DENIED)
         with path.open("rb") as source:
             yield source

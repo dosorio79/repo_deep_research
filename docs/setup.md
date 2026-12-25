@@ -215,13 +215,15 @@ The project uses two long-lived branches:
 
 Feature branches start from `dev`. Promote to production with a pull request
 from `dev` to `main`, then tag `main` with the release version. The current
-release is `v0.6.5`.
+release is `v0.6.7`.
 
 ## Repository access and upgrade from v0.6.6
 
 Set `RDR_REPOSITORY_ROOT` to a directory whose **entire contents** may be
 read by API clients. Keep credentials, service data and private files outside
-that directory. Compose mounts `REPOSITORY_PATH` read-only at `/repository`.
+that directory. Set `REPOSITORY_PATH` in the Compose shell or project
+`.env` to a dedicated, clean source checkout. Compose mounts it read-only
+at `/repository`, so the stack's own `.env.local` stays outside the mount.
 Use a POSIX host, WSL or the Linux container for descriptor-relative access.
 Native Windows lacks these Python file descriptor operations. HTTP repository
 requests there return 400. The local CLI still supports explicit paths on
@@ -246,7 +248,9 @@ RDR_REPOSITORY_GRAPH_DIR=/var/lib/repo_research/graphs-v067-clean
 ```
 
 Choose an unused collection and an empty, persistent, service-writable graph
-directory outside the source tree. Restart the API with those settings,
+directory outside the source tree. In Compose, mount that directory or a
+persistent volume at `RDR_REPOSITORY_GRAPH_DIR` on the API service. Restart
+the API with those settings,
 re-ingest every approved source, and check its graph summary. For a known
 commit the first ingestion should report both updates and the repeat should
 reuse both stores. Preserve the previous collection and graphs separately.

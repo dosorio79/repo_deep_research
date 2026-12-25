@@ -468,6 +468,12 @@ class ResearchToolContext:
         target = (self._root_path / relative_path).absolute()
         if ".." in target.parts or self._root_path not in target.parents:
             raise ValueError("repository file read cannot escape the repository root")
+        relative = target.relative_to(self._root_path)
+        if ".git" in relative.parts or (
+            relative.name.startswith(".env")
+            and relative.name not in {".env.example", ".env.local.example"}
+        ):
+            raise ValueError(DENIED)
         return target
 
 

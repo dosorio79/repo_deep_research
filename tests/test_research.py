@@ -701,6 +701,23 @@ def test_research_tools_block_file_reads_outside_root(tmp_path: Path) -> None:
         tools.read_file("alias.py")
 
 
+def test_research_tools_block_local_environment_and_allow_example(
+    tmp_path: Path,
+) -> None:
+    for name in (".env.local", ".env.example"):
+        (tmp_path / name).write_text("EXAMPLE_SETTING=placeholder", encoding="utf-8")
+    tools = ResearchToolContext(
+        database=FakeDatabase([]),
+        repository=_repository(tmp_path),
+        root_path=tmp_path,
+        request=ResearchRequest(question="Read a configuration example"),
+    )
+
+    with pytest.raises(ValueError, match="not allowed"):
+        tools.read_file(".env.local")
+    assert tools.read_file(".env.example").path == ".env.example"
+
+
 def test_research_tools_read_file_adds_citable_evidence(tmp_path: Path) -> None:
     (tmp_path / "module.py").write_text(
         "line1\nline2\nline3\n",

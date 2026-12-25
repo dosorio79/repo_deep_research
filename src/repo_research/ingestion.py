@@ -127,14 +127,31 @@ def discover_repository(
         with scan_directory(root):
             pass
         branch, commit = _git_revision(root)
+        gitignore = _read_gitignore(root)
+        files = sorted(_files(root, gitignore, max_file_size_bytes))
+        if commit == "unknown-commit":
+            commit = _unknown_revision(root, files, max_file_size_bytes)
         repository = RepositoryIdentity(
             name=root.name, root_path=root, branch=branch, commit_hash=commit
         )
-        gitignore = _read_gitignore(root)
-        files = sorted(_files(root, gitignore, max_file_size_bytes))
     except OSError as error:
         raise ValueError(DENIED) from error
     return repository, files
+
+
+def _unknown_revision(root: Path, files: list[Path], max_file_size_bytes: int) -> str:
+    """Key graphs by source content when local Git metadata is unavailable."""
+    revision = sha256()
+    for path in files:
+        revision.update(sha256(path.relative_to(root).as_posix().encode()).digest())
+        try:
+            with open_file(root, path) as source:
+                content = source.read(max_file_size_bytes + 1)
+        except OSError:
+            revision.update(b"\x00")
+        else:
+            revision.update(b"\x01" + sha256(content).digest())
+    return f"unknown-commit-{revision.hexdigest()}"
 
 
 def _clone_github_repository(address: str, cache_dir: Path) -> Path:

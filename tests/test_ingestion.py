@@ -193,9 +193,12 @@ def test_discovery_uses_only_selected_git_metadata(tmp_path: Path) -> None:
     assert len(revision.commit_hash) == 40
     subprocess.run(["git", "-C", str(tmp_path), "pack-refs", "--all"], check=True)
     assert discover_repository(tmp_path, 1024)[0] == revision
-    assert discover_repository(child, 1024)[0].commit_hash == "unknown-commit"
+    unknown, _ = discover_repository(child, 1024)
+    assert unknown.commit_hash.startswith("unknown-commit-")
     (child / ".git").symlink_to(tmp_path / ".git")
-    assert discover_repository(child, 1024)[0].commit_hash == "unknown-commit"
+    assert discover_repository(child, 1024)[0] == unknown
+    (child / "module.py").write_text("value = 1")
+    assert discover_repository(child, 1024)[0].commit_hash != unknown.commit_hash
 
 
 def test_static_cli_fallback_is_unavailable_to_http(
@@ -210,8 +213,11 @@ def test_static_cli_fallback_is_unavailable_to_http(
 
     monkeypatch.setattr(repository_files, "HAS_SAFE_OPEN", False)
     (tmp_path / "test.py").write_text("value = 1")
+    commit_test_repo(tmp_path)
+    subprocess.run(["git", "-C", str(tmp_path), "pack-refs", "--all"], check=True)
     (tmp_path / "alias.py").symlink_to(tmp_path / "test.py")
     repository, files = discover_repository(tmp_path, 1024)
+    assert len(repository.commit_hash) == 40
     assert files == [tmp_path / "test.py"]
     assert parse_files(files, repository).chunks
     cache = tmp_path.parent / "cache"
