@@ -35,6 +35,11 @@ npm run build
 Qdrant stores repository vectors. PostgreSQL stores monitoring, feedback, answer
 snapshots, and evaluation results.
 
+Before any Compose command, set `REPOSITORY_PATH` in `.env` or the shell to
+an existing clean directory outside the project checkout (it may be empty when
+using only local services). Compose requires it even when only starting Qdrant
+and PostgreSQL. Do not select `.` or a directory containing credentials.
+
 Start both services:
 
 ```bash
@@ -101,6 +106,7 @@ path is:
 ```bash
 cp .env.example .env
 cp .env.local.example .env.local
+# Set REPOSITORY_PATH in .env to an existing clean source directory.
 # edit .env.local and set OPENAI_API_KEY
 make install
 make stack-up
@@ -121,6 +127,7 @@ evidence path instead:
 ```bash
 cp .env.example .env
 cp .env.local.example .env.local
+# Set REPOSITORY_PATH in .env to an existing clean source directory.
 make stack-up
 ```
 
@@ -222,8 +229,12 @@ release is `v0.6.7`.
 Set `RDR_REPOSITORY_ROOT` to a directory whose **entire contents** may be
 read by API clients. Keep credentials, service data and private files outside
 that directory. Set `REPOSITORY_PATH` in the Compose shell or project
-`.env` to a dedicated, clean source checkout. Compose mounts it read-only
-at `/repository`, so the stack's own `.env.local` stays outside the mount.
+`.env` to a dedicated, clean source checkout outside the app checkout.
+Replace any old `REPOSITORY_PATH=.` setting before running Compose. Compose
+rejects a missing or empty value, mounts the selected existing directory
+read-only at `/repository`, and does not create missing host paths. Keep the
+stack's own `.env.local` outside the mount. The operator must still ensure
+that the chosen source path and its contents are safe to serve.
 Use a POSIX host, WSL or the Linux container for descriptor-relative access.
 Native Windows lacks these Python file descriptor operations. HTTP repository
 requests there return 400. The local CLI still supports explicit paths on

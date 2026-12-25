@@ -98,6 +98,7 @@ Reviewer shortcut:
 ```bash
 cp .env.example .env
 cp .env.local.example .env.local
+# Set REPOSITORY_PATH in .env to an existing, clean source directory (not .).
 make install
 make services-up
 make ingest
@@ -110,6 +111,11 @@ or answer evaluation.
 For a keyless review, skip `make rag` and live judging. The versioned datasets
 in `eval/`, the curated measurements in [docs/evaluation.md](docs/evaluation.md),
 and the seeded `/evaluations` dashboard are available without paid model calls.
+
+All Compose commands require `REPOSITORY_PATH` to be set in `.env` or the
+shell, even when starting only Qdrant and PostgreSQL. Choose an existing source
+directory outside the app checkout; keep credentials and private files out of
+that tree. See the [repository access setup](docs/setup.md#repository-access-and-upgrade-from-v066).
 
 For the full Local Alpha path, use the container stack:
 
@@ -217,6 +223,7 @@ Important settings:
 | `RDR_QDRANT_URL` | Qdrant HTTP endpoint. |
 | `RDR_QDRANT_COLLECTION` | Qdrant collection for repository chunks. |
 | `RDR_REPOSITORY_ROOT` | Default repository path for CLI commands. |
+| `REPOSITORY_PATH` | Required Compose host path to an existing clean source directory, mounted read-only. |
 | `RDR_FASTEMBED_CACHE_PATH` | Optional persistent FastEmbed model cache; `.env.example` uses `.cache/fastembed`, and Docker maps this to `/root/.cache/fastembed`. |
 | `RDR_RETRIEVAL_MODE` | Default retrieval mode: `dense`, `sparse`, or `hybrid`. |
 | `RDR_RETRIEVAL_LIMIT` | Default retrieved evidence limit. |
