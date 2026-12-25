@@ -46,16 +46,11 @@ flowchart LR
 
 ## Release Status
 
-The current released version is `v0.6.5 Graph Acceptance Baseline`.
-It keeps the local-first capstone stack, adds commit-scoped JSONL repository
-graphs for bounded agentic change-impact research, and includes the graph
-expansion acceptance hardening needed before v0.7 adaptive research. Repository
-ingestion now starts as a resumable background job so long remote repository
-runs can survive browser reloads and frontend connection drops. The broad local
-quality gate now includes frontend lint so local validation matches CI more
-closely. The relationship graph acceptance gate has fresh offline and optional
-live-smoke evidence. Live answer generation remains bring-your-own-key, while
-seeded offline evaluation evidence is available without an OpenAI key.
+The current release is [v0.6.7 Security Patch](docs/releases/v0.6.7-security-patch.md).
+It fixes frontend proxy request routing, limits HTTP repository access to
+configured locations, and uses secure browser session ID generation. It also
+includes the Python and frontend dependency updates from PR #60. The graph
+acceptance baseline and resumable ingestion workflow remain available.
 
 Cloud deployment is intentionally out of scope for the Local Alpha. The stack
 includes a frontend, API, Qdrant, PostgreSQL, local repository ingestion, and
@@ -103,6 +98,7 @@ Reviewer shortcut:
 ```bash
 cp .env.example .env
 cp .env.local.example .env.local
+# Set REPOSITORY_PATH in .env to an existing, clean source directory (not .).
 make install
 make services-up
 make ingest
@@ -115,6 +111,11 @@ or answer evaluation.
 For a keyless review, skip `make rag` and live judging. The versioned datasets
 in `eval/`, the curated measurements in [docs/evaluation.md](docs/evaluation.md),
 and the seeded `/evaluations` dashboard are available without paid model calls.
+
+All Compose commands require `REPOSITORY_PATH` to be set in `.env` or the
+shell, even when starting only Qdrant and PostgreSQL. Choose an existing source
+directory outside the app checkout; keep credentials and private files out of
+that tree. See the [repository access setup](docs/setup.md#repository-access-and-upgrade-from-v066).
 
 For the full Local Alpha path, use the container stack:
 
@@ -222,6 +223,7 @@ Important settings:
 | `RDR_QDRANT_URL` | Qdrant HTTP endpoint. |
 | `RDR_QDRANT_COLLECTION` | Qdrant collection for repository chunks. |
 | `RDR_REPOSITORY_ROOT` | Default repository path for CLI commands. |
+| `REPOSITORY_PATH` | Required Compose host path to an existing clean source directory, mounted read-only. |
 | `RDR_FASTEMBED_CACHE_PATH` | Optional persistent FastEmbed model cache; `.env.example` uses `.cache/fastembed`, and Docker maps this to `/root/.cache/fastembed`. |
 | `RDR_RETRIEVAL_MODE` | Default retrieval mode: `dense`, `sparse`, or `hybrid`. |
 | `RDR_RETRIEVAL_LIMIT` | Default retrieved evidence limit. |
@@ -245,6 +247,7 @@ Legacy names `RDR_OPENAI_MODEL`, `RDR_RESEARCH_LIMIT`, and
 - [Monitoring KPIs](docs/monitoring.md)
 - [v0.6.3 Resumable Ingestion Jobs release notes](docs/releases/v0.6.3-resumable-ingestion.md)
 - [v0.6.4 Housekeeping and Gate Alignment release notes](docs/releases/v0.6.4-housekeeping.md)
+- [v0.6.7 Security Patch release notes](docs/releases/v0.6.7-security-patch.md)
 - [v0.6.5 Graph Acceptance Baseline release notes](docs/releases/v0.6.5-graph-acceptance.md)
 - [v0.6.2 Intermediate Hardening release notes](docs/releases/v0.6.2-intermediate-hardening.md)
 - [v0.5.9 Evaluation Evidence release notes](docs/releases/v0.5.9-evaluation-evidence.md)
@@ -257,9 +260,7 @@ Legacy names `RDR_OPENAI_MODEL`, `RDR_RESEARCH_LIMIT`, and
 `main` is production. `dev` is the integration branch. Feature branches start
 from `dev`, merge back to `dev`, and promote to `main` when ready.
 
-Releases are `vMAJOR.MINOR.PATCH` tags cut from `main`. The current release is
-`v0.6.5`, a graph acceptance baseline release before v0.7 adaptive
-research.
+Releases are `vMAJOR.MINOR.PATCH` tags cut from `main`. The `v0.6.7` security release precedes v0.7 adaptive research.
 
 ## Local Alpha Scope
 

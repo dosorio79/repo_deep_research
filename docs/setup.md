@@ -35,6 +35,11 @@ npm run build
 Qdrant stores repository vectors. PostgreSQL stores monitoring, feedback, answer
 snapshots, and evaluation results.
 
+Before any Compose command, set `REPOSITORY_PATH` in `.env` or the shell to
+an existing clean directory outside the project checkout (it may be empty when
+using only local services). Compose requires it even when only starting Qdrant
+and PostgreSQL. Do not select `.` or a directory containing credentials.
+
 Start both services:
 
 ```bash
@@ -101,6 +106,7 @@ path is:
 ```bash
 cp .env.example .env
 cp .env.local.example .env.local
+# Set REPOSITORY_PATH in .env to an existing clean source directory.
 # edit .env.local and set OPENAI_API_KEY
 make install
 make stack-up
@@ -121,6 +127,7 @@ evidence path instead:
 ```bash
 cp .env.example .env
 cp .env.local.example .env.local
+# Set REPOSITORY_PATH in .env to an existing clean source directory.
 make stack-up
 ```
 
@@ -215,4 +222,47 @@ The project uses two long-lived branches:
 
 Feature branches start from `dev`. Promote to production with a pull request
 from `dev` to `main`, then tag `main` with the release version. The current
-release is `v0.6.5`.
+release is `v0.6.7`.
+
+## Repository access and upgrade from v0.6.6
+
+Set `RDR_REPOSITORY_ROOT` to a directory whose **entire contents** may be
+read by API clients. Keep credentials, service data and private files outside
+that directory. Set `REPOSITORY_PATH` in the Compose shell or project
+`.env` to a dedicated, clean source checkout outside the app checkout.
+Replace any old `REPOSITORY_PATH=.` setting before running Compose. Compose
+rejects a missing or empty value, mounts the selected existing directory
+read-only at `/repository`, and does not create missing host paths. Keep the
+stack's own `.env.local` outside the mount. The operator must still ensure
+that the chosen source path and its contents are safe to serve.
+Use a POSIX host, WSL or the Linux container for descriptor-relative access.
+Native Windows lacks these Python file descriptor operations. HTTP repository
+requests there return 400. The local CLI still supports explicit paths on
+trusted, static Windows trees. Keep them unchanged throughout each command.
+Keep the configured roots and their parent directories under operator control.
+
+Public clones use a separate service-owned `RDR_REPOSITORY_CACHE_DIR`
+(default `~/.cache/repo_research/repositories` under the service account).
+Remove the old in-tree cache override or point it to a new private directory
+outside the served tree. Move legacy caches out of the served tree and retain
+them for review. Ingest their public URLs again to create verified cache
+entries. The service only reuses checkouts it marked after a successful clone.
+
+If previous versions handled untrusted inputs, stop serving requests and
+rebuild **both** stores before allowing access. For example, set these in the
+API environment (Compose reads `.env.local`) and use the same settings for
+any CLI working with that index.
+
+```dotenv
+RDR_QDRANT_COLLECTION=repo_chunks_v067_clean
+RDR_REPOSITORY_GRAPH_DIR=/var/lib/repo_research/graphs-v067-clean
+```
+
+Choose an unused collection and an empty, persistent, service-writable graph
+directory outside the source tree. In Compose, mount that directory or a
+persistent volume at `RDR_REPOSITORY_GRAPH_DIR` on the API service. Restart
+the API with those settings,
+re-ingest every approved source, and check its graph summary. For a known
+commit the first ingestion should report both updates and the repeat should
+reuse both stores. Preserve the previous collection and graphs separately.
+Reusing them could serve earlier chunks even at the same commit.

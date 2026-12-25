@@ -2,7 +2,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode, ComponentType } from "react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { RESEARCH_HEAD, Route } from "./index";
 import { loadLatestRagRun, saveLatestRagRun } from "@/lib/latest-rag-run";
 import {
@@ -193,6 +193,8 @@ async function ingestSampleRepository(user: ReturnType<typeof userEvent.setup>) 
 }
 
 describe("Research route", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
   beforeEach(() => {
     vi.mocked(getActiveRepositoryIngestionJob).mockReset();
     vi.mocked(getActiveRepositoryIngestionJob).mockResolvedValue(null);
@@ -494,6 +496,31 @@ describe("Research route", () => {
     expect(screen.getByText("evidence 1")).toBeInTheDocument();
     expect(screen.queryByText("Network error")).not.toBeInTheDocument();
     expect(screen.queryByText(/Backend returned/)).not.toBeInTheDocument();
+  });
+
+  it("uses the API trace session for feedback when Web Crypto is unavailable", async () => {
+    window.localStorage.clear();
+    vi.stubGlobal("crypto", undefined);
+    vi.mocked(runRagQuery).mockResolvedValue({
+      ...okResult,
+      trace: { ...okResult.trace!, session_id: "api-generated-session" },
+    });
+
+    const user = userEvent.setup();
+    renderResearchRoute();
+    await ingestSampleRepository(user);
+    await user.type(screen.getByLabelText("Question"), "Where is config validated?");
+    await user.click(screen.getByRole("button", { name: "Run query" }));
+
+    expect(vi.mocked(runRagQuery).mock.calls[0]?.[1]).not.toHaveProperty("session_id");
+    await user.click(await screen.findByRole("button", { name: "Useful" }));
+    await user.click(screen.getByRole("button", { name: "Submit feedback" }));
+    await waitFor(() =>
+      expect(submitFeedback).toHaveBeenCalledWith(
+        "/api",
+        expect.objectContaining({ session_id: "api-generated-session", request_id: "req-1" }),
+      ),
+    );
   });
 
   it("submits persisted feedback for the latest result", async () => {

@@ -12,7 +12,8 @@ locally and does not generate answers in the browser.
 The browser calls same-origin `/api` by default. Vite proxies `/api` to
 `http://127.0.0.1:8000` for local development. Override `VITE_API_BASE_URL` when
 a direct backend URL is needed, and `VITE_API_PROXY_TARGET` when the local API
-runs somewhere else.
+runs somewhere else. The built frontend requires an HTTP or HTTPS origin for
+`VITE_API_PROXY_TARGET`, such as `http://api:8000` in Docker Compose.
 
 Important endpoints:
 
@@ -45,6 +46,7 @@ npm install
 npm test
 npm run typecheck
 npm run build
+node --test scripts/serve-dist.test.mjs
 npm run dev
 ```
 

@@ -20,6 +20,7 @@ from repo_research.graph_models import (
     stable_node_id,
 )
 from repo_research.models import ParsedChunk, RepositoryIdentity
+from repo_research.repository_files import DENIED, read_source
 
 EXTRACTOR_VERSION = "1.0"
 
@@ -191,7 +192,10 @@ def _build_edges(
         if path.suffix != ".py":
             continue
         relative_path = path.relative_to(repository.root_path).as_posix()
-        source = path.read_text(encoding="utf-8")
+        try:
+            source = read_source(repository.root_path, path)
+        except OSError as error:
+            raise ValueError(DENIED) from error
         try:
             tree = ast.parse(source, filename=relative_path)
         except SyntaxError:

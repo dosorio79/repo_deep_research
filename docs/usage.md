@@ -2,7 +2,9 @@
 
 ## Index a Repository
 
-Start local services and ingest this repository:
+Set `REPOSITORY_PATH` in `.env` or the shell to an existing clean source
+directory outside the app checkout before starting local Compose services.
+Then ingest this repository with the local CLI:
 
 ```bash
 make services-up
@@ -34,7 +36,7 @@ For browser-style ingestion, start a resumable job and poll its status:
 ```bash
 curl -s http://127.0.0.1:8000/repositories/ingest-jobs \
   -H 'content-type: application/json' \
-  -d '{"repository_address":"/path/to/python-repository"}'
+  -d '{"repository_address":"."}'
 
 JOB_ID="paste-returned-job-id-here"
 curl -s "http://127.0.0.1:8000/repositories/ingest-jobs/${JOB_ID}"
@@ -49,13 +51,26 @@ automation:
 ```bash
 curl -s http://127.0.0.1:8000/repositories/ingest \
   -H 'content-type: application/json' \
-  -d '{"repository_address":"/path/to/python-repository"}'
+  -d '{"repository_address":"."}'
 ```
 
-`repository_address` accepts a local path available to the backend. Public
+Both ingestion routes resolve local paths against `RDR_REPOSITORY_ROOT`.
+Use `.` for the configured root or a relative or absolute directory inside
+it. Graph summary, direct RAG and research use the same boundary and default
+to the configured root when `repository_path` is omitted. Disallowed locations
+return HTTP 400. Workers recheck queued paths before indexing. Symlinks are
+skipped and file reads reject links. A repository needs its own ordinary
+`.git` directory and valid HEAD for revision reuse. Subfolders, linked Git
+worktrees and unsupported metadata layouts report an unknown revision.
+Local CLI paths remain explicit and independent of the HTTP root.
+
+Public
 `https://github.com/owner/repo(.git)` URLs are cloned into
 `RDR_REPOSITORY_CACHE_DIR` and ingested through the same parser and Qdrant
-replacement path.
+replacement path. Supply the returned `repository.root_path` as
+`repository_path` to research that exact cached checkout. Use the canonical
+HTTPS URL without credentials, redirects, extra path segments or queries.
+See [setup](setup.md) for cache migration and index rebuilding.
 
 ## Search Repository Evidence
 
@@ -281,6 +296,11 @@ Ingestion indexes `.py`, `.md`, `.yaml`, `.yml`, `.toml`, and `.json` files. It
 skips Git metadata, virtual environments, caches, build outputs, `node_modules`,
 binary files, root `.gitignore` matches, and files above
 `RDR_MAX_FILE_SIZE_BYTES`.
+
+Unreadable child directories are skipped without a `skipped_files` diagnostic,
+so results may be incomplete. If access is restored for a known Git commit,
+rebuild both stores before re-ingestion; otherwise revision reuse can retain the
+incomplete index. See [setup](setup.md) for index rebuilding.
 
 Ingestion is request-driven and application-owned. The user selects a repository,
 the backend accesses a local path or clones a public GitHub URL into

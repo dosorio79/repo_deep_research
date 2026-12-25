@@ -256,6 +256,7 @@ function ResearchView() {
     },
   });
 
+  const feedbackSessionId = result?.trace?.session_id ?? sessionId;
   const feedbackMutation = useMutation({
     mutationFn: (payload: {
       useful: boolean;
@@ -264,7 +265,7 @@ function ResearchView() {
       runKind: ResearchKind;
     }) =>
       submitFeedback(baseUrl, {
-        session_id: sessionId,
+        ...(feedbackSessionId ? { session_id: feedbackSessionId } : {}),
         run_kind: payload.runKind,
         useful: payload.useful,
         ...(payload.requestId ? { request_id: payload.requestId } : {}),
@@ -302,7 +303,7 @@ function ResearchView() {
       question: question.trim(),
       mode: questionMode,
       retrieval_mode: retrievalMode,
-      session_id: sessionId,
+      ...(sessionId ? { session_id: sessionId } : {}),
       ...(queryRepositoryPath ? { repository_path: queryRepositoryPath } : {}),
     };
     const body =

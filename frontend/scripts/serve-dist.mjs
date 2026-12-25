@@ -3,12 +3,19 @@ import { stat } from "node:fs/promises";
 import { createServer, request as httpRequest } from "node:http";
 import { request as httpsRequest } from "node:https";
 import { extname, join, normalize, resolve, sep } from "node:path";
+import { urlToHttpOptions } from "node:url";
 
 import app from "../dist/server/server.js";
 
 const host = process.env["HOST"] ?? "0.0.0.0";
 const port = Number(process.env["PORT"] ?? "3000");
-const apiProxyTarget = process.env["VITE_API_PROXY_TARGET"] ?? "http://127.0.0.1:8000";
+const apiProxyOrigin = parseApiOrigin(
+  process.env["VITE_API_PROXY_TARGET"] ?? "http://127.0.0.1:8000",
+);
+const { protocol, hostname, port: upstreamPort } = urlToHttpOptions(apiProxyOrigin);
+// Request targets supply only the path and query for this configured upstream.
+const upstreamRequest = protocol === "https:" ? httpsRequest : httpRequest;
+const apiPrefix = "/api";
 const clientRoot = resolve("dist/client");
 const proxyConnectTimeoutMs = 15000;
 
@@ -24,15 +31,33 @@ const contentTypes = new Map([
   [".webp", "image/webp"],
 ]);
 
-function staticPath(url) {
-  const pathname = new URL(url, "http://localhost").pathname;
+function parseApiOrigin(value) {
+  if (/^https?:\/\/[^/?#\\@\s]+\/?$/i.test(value)) {
+    const origin = URL.parse(value);
+    if (origin) return origin;
+  }
+  throw new Error("VITE_API_PROXY_TARGET must be an HTTP or HTTPS origin");
+}
+
+function parseRequestTarget(target) {
+  if (
+    !target.startsWith("/") ||
+    target.startsWith("//") ||
+    /[\s\\#]|%(?![\da-f]{2})/i.test(target)
+  ) {
+    return null;
+  }
+  return new URL(target, "http://localhost");
+}
+
+function staticPath(pathname) {
   const decoded = decodeURIComponent(pathname);
   const candidate = normalize(join(clientRoot, decoded));
   return candidate === clientRoot || candidate.startsWith(`${clientRoot}${sep}`) ? candidate : null;
 }
 
-async function sendStatic(request, response) {
-  const filePath = staticPath(request.url ?? "/");
+async function sendStatic(pathname, response) {
+  const filePath = staticPath(pathname);
   if (!filePath) return false;
   const info = await stat(filePath).catch(() => undefined);
   if (!info?.isFile()) return false;
@@ -52,14 +77,7 @@ async function sendApp(request, response) {
   response.end(Buffer.from(await appResponse.arrayBuffer()));
 }
 
-async function proxyApi(request, response) {
-  const requestUrl = new URL(request.url ?? "/", `http://${request.headers.host ?? "localhost"}`);
-  if (!requestUrl.pathname.startsWith("/api")) return false;
-
-  const targetUrl = new URL(
-    requestUrl.pathname.replace(/^\/api/, "") + requestUrl.search,
-    apiProxyTarget,
-  );
+async function proxyApi(request, response, path) {
   const headers = {};
   for (const [key, value] of Object.entries(request.headers)) {
     if (value && !["connection", "host", "content-length"].includes(key.toLowerCase())) {
@@ -68,16 +86,17 @@ async function proxyApi(request, response) {
   }
 
   await new Promise((resolve, reject) => {
-    const client = targetUrl.protocol === "https:" ? httpsRequest : httpRequest;
-    let clientClosed = false;
     let upstreamEnded = false;
     const connectTimeout = setTimeout(() => {
-      upstream.destroy(new Error(`Timed out connecting to API target ${apiProxyTarget}`));
+      upstream.destroy(new Error(`Timed out connecting to API target ${apiProxyOrigin.origin}`));
     }, proxyConnectTimeoutMs);
     const clearConnectTimeout = () => clearTimeout(connectTimeout);
-    const upstream = client(
-      targetUrl,
+    const upstream = upstreamRequest(
       {
+        protocol,
+        hostname,
+        port: upstreamPort,
+        path,
         method: request.method,
         headers,
         timeout: 0,
@@ -85,6 +104,7 @@ async function proxyApi(request, response) {
       (upstreamResponse) => {
         clearConnectTimeout();
         response.writeHead(upstreamResponse.statusCode ?? 502, upstreamResponse.headers);
+        upstreamResponse.on("error", reject);
         upstreamResponse.pipe(response);
         upstreamResponse.on("end", () => {
           upstreamEnded = true;
@@ -101,28 +121,43 @@ async function proxyApi(request, response) {
     });
     upstream.on("error", (error) => {
       clearConnectTimeout();
-      if (clientClosed) {
-        resolve();
-        return;
-      }
       reject(error);
     });
-    response.on("close", () => {
+    response.once("close", () => {
       if (!upstreamEnded) {
-        clientClosed = true;
+        clearConnectTimeout();
+        resolve();
         upstream.destroy();
       }
     });
     request.pipe(upstream);
   });
-  return true;
+}
+
+function rejectRequestTarget(response) {
+  response.writeHead(400, { "content-type": "text/plain; charset=utf-8" });
+  response.end("Invalid request target");
 }
 
 const server = createServer(async (request, response) => {
   try {
-    if (await proxyApi(request, response)) return;
+    const requestTarget = parseRequestTarget(request.url ?? "/");
+    if (!requestTarget) {
+      rejectRequestTarget(response);
+      return;
+    }
+    const { pathname, search } = requestTarget;
+    if (pathname === apiPrefix || pathname.startsWith(apiPrefix + "/")) {
+      const apiPath = pathname.slice(apiPrefix.length) || "/";
+      if (apiPath.startsWith("//")) {
+        rejectRequestTarget(response);
+        return;
+      }
+      await proxyApi(request, response, apiPath + search);
+      return;
+    }
     if (request.method === "GET" || request.method === "HEAD") {
-      if (await sendStatic(request, response)) return;
+      if (await sendStatic(pathname, response)) return;
     }
     await sendApp(request, response);
   } catch (error) {
@@ -136,7 +171,7 @@ const server = createServer(async (request, response) => {
         }),
       );
     } else if (!response.destroyed) {
-      response.end();
+      response.destroy();
     }
   }
 });
@@ -146,5 +181,5 @@ server.headersTimeout = 0;
 server.keepAliveTimeout = 0;
 
 server.listen(port, host, () => {
-  console.log(`Frontend listening on http://${host}:${port}`);
+  console.log(`Frontend listening on http://${host}:${server.address().port}`);
 });
