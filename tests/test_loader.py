@@ -28,6 +28,24 @@ def test_discover_filters_ignored_binary_and_large_files(tmp_path: Path) -> None
     assert [path.name for path in files] == ["keep.py"]
 
 
+def test_http_repository_path_checks_the_directory_boundary(tmp_path: Path) -> None:
+    root = tmp_path / "workspace"
+    child = root / "repository"
+    child.mkdir(parents=True)
+    adjacent = tmp_path / "workspace-archive"
+    adjacent.mkdir()
+    cache = tmp_path / "cache"
+    cache.mkdir()
+
+    assert http_repository_path(None, root, cache) == root
+    assert http_repository_path(Path("repository"), root, cache) == child
+    assert http_repository_path(child, root, cache) == child
+    with pytest.raises(ValueError, match="not allowed"):
+        http_repository_path(adjacent, root, cache)
+    with pytest.raises(ValueError, match="not allowed"):
+        http_repository_path(cache, root, cache)
+
+
 def test_materialize_repository_address_returns_local_path(tmp_path: Path) -> None:
     assert materialize_repository_address(str(tmp_path), tmp_path / "cache") == tmp_path
 

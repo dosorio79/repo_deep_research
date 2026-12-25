@@ -79,17 +79,26 @@ def http_repository_path(requested: Path | None, root: Path, cache: Path) -> Pat
     require_safe_open()
     root = root.resolve()
     cache = cache.absolute()
-    path = root / (requested or Path("."))
-    if ".." in path.parts or "\x00" in str(path):
+    candidate = root / (requested or Path("."))
+    if ".." in candidate.parts or "\x00" in str(candidate):
         raise ValueError(DENIED)
+    # Check the normalized path at a directory boundary before opening any bytes.
+    normalized = os.path.normpath(candidate)
     try:
-        if path.is_relative_to(cache):
+        if normalized == str(cache):
+            raise ValueError(DENIED)
+        if normalized.startswith(str(cache).rstrip(os.sep) + os.sep):
+            path = Path(normalized)
             if path.parent != cache:
                 raise ValueError(DENIED)
             with open_file(path, path / ".git" / "rdr-origin") as marker:
                 if _checkout_name(marker.read(256).decode()) != path.name:
                     raise ValueError(DENIED)
-        elif not path.is_relative_to(root):
+        elif normalized == str(root):
+            path = root
+        elif normalized.startswith(str(root).rstrip(os.sep) + os.sep):
+            path = Path(normalized)
+        else:
             raise ValueError(DENIED)
         with directory(path):
             return path
