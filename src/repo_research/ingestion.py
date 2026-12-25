@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import ast
+import os
+import re
 import subprocess
+from collections.abc import Iterator
 from hashlib import sha256
 from pathlib import Path
-from urllib.parse import ParseResult, urlparse
+from urllib.parse import urlparse
 
 from pathspec import PathSpec
 from pathspec.patterns.gitwildmatch import GitWildMatchPattern
@@ -22,6 +25,14 @@ from repo_research.models import (
     create_chunk,
 )
 from repo_research.protocols import RepositoryGraphStore, RepositoryIndexer
+from repo_research.repository_files import (
+    DENIED,
+    directory,
+    open_file,
+    read_source,
+    require_safe_open,
+    scan_directory,
+)
 
 SUPPORTED_SUFFIXES = {".json", ".md", ".py", ".toml", ".yaml", ".yml"}
 IGNORED_DIRECTORY_NAMES = {
@@ -43,80 +54,158 @@ def materialize_repository_address(address: str, cache_dir: Path) -> Path:
     stripped = address.strip()
     if not stripped:
         raise ValueError("repository address is required")
-    parsed = urlparse(stripped)
-    if parsed.scheme in {"http", "https"}:
-        return _clone_github_repository(stripped, parsed, cache_dir)
-    if parsed.scheme:
-        message = "only local paths and public GitHub HTTPS URLs are supported"
-        raise ValueError(message)
+    if urlparse(stripped).scheme:
+        return _clone_github_repository(stripped, cache_dir)
     return Path(stripped).expanduser().resolve()
+
+
+def _checkout_name(url: str) -> str:
+    match = re.fullmatch(
+        r"https://github[.]com/([a-zA-Z0-9][a-zA-Z0-9-]{0,38})/([a-zA-Z0-9_.-]{1,104})/?",
+        url,
+    )
+    if not match:
+        raise ValueError("only public github.com HTTPS repository URLs are supported")
+    owner, name = match.groups()
+    repo = name.removesuffix(".git")
+    if not repo.strip(".") or len(repo) > 100:
+        raise ValueError(DENIED)
+    key = sha256(url.encode()).hexdigest()[:16]
+    return f"{owner}-{repo}-{key}"
+
+
+def http_repository_path(requested: Path | None, root: Path, cache: Path) -> Path:
+    """Permit local directories and exact, service-created GitHub checkouts."""
+    require_safe_open()
+    root = root.resolve()
+    cache = cache.absolute()
+    candidate = root / (requested or Path("."))
+    if ".." in candidate.parts or "\x00" in str(candidate):
+        raise ValueError(DENIED)
+    # Check the normalized path at a directory boundary before opening any bytes.
+    normalized = os.path.normpath(candidate)
+    try:
+        if normalized == str(cache):
+            raise ValueError(DENIED)
+        if normalized.startswith(str(cache).rstrip(os.sep) + os.sep):
+            path = Path(normalized)
+            if path.parent != cache:
+                raise ValueError(DENIED)
+            with open_file(path, path / ".git" / "rdr-origin") as marker:
+                if _checkout_name(marker.read(256).decode()) != path.name:
+                    raise ValueError(DENIED)
+        elif normalized == str(root):
+            path = root
+        elif normalized.startswith(str(root).rstrip(os.sep) + os.sep):
+            path = Path(normalized)
+        else:
+            raise ValueError(DENIED)
+        with directory(path):
+            return path
+    except (OSError, ValueError) as error:
+        raise ValueError(DENIED) from error
+
+
+def http_ingest_address(address: str, root: Path, cache: Path) -> Path | str:
+    """Check ingestion addresses both before queueing and in the worker."""
+    require_safe_open()
+    address = address.strip()
+    if not address:
+        raise ValueError(DENIED)
+    if ":" in address:
+        try:
+            name = _checkout_name(address)
+        except ValueError as error:
+            raise ValueError(DENIED) from error
+        cache = cache.absolute()
+        if cache.is_relative_to(root.resolve()):
+            raise ValueError(DENIED)
+        target = cache / name
+        if target.exists() or target.is_symlink():
+            return http_repository_path(target, root, cache)
+        return address
+    return http_repository_path(Path(address), root, cache)
 
 
 def discover_repository(
     root_path: Path, max_file_size_bytes: int
 ) -> tuple[RepositoryIdentity, list[Path]]:
     """Return repository identity and supported, readable source files."""
-    root = root_path.resolve()
-    if not root.is_dir():
-        message = f"repository path is not a directory: {root}"
-        raise ValueError(message)
-
-    repository = RepositoryIdentity(
-        name=root.name,
-        root_path=root,
-        branch=_git_value(root, "branch", ["rev-parse", "--abbrev-ref", "HEAD"]),
-        commit_hash=_git_value(root, "commit", ["rev-parse", "HEAD"]),
-    )
-    gitignore = _read_gitignore(root)
-    files = [
-        path
-        for path in root.rglob("*")
-        if _is_eligible(path, root, gitignore, max_file_size_bytes)
-    ]
-    return repository, sorted(files)
-
-
-def _clone_github_repository(
-    address: str, parsed_url: ParseResult, cache_dir: Path
-) -> Path:
-    hostname = parsed_url.hostname
-    path = parsed_url.path
-    if hostname != "github.com" or not path:
-        message = "only public github.com repository URLs are supported"
-        raise ValueError(message)
-    parts = [part for part in path.strip("/").split("/") if part]
-    if len(parts) < 2:
-        message = "GitHub URL must include owner and repository name"
-        raise ValueError(message)
-    owner, repo = parts[0], parts[1].removesuffix(".git")
-    cache_key = sha256(address.encode()).hexdigest()[:16]
-    target = (cache_dir / f"{owner}-{repo}-{cache_key}").resolve()
-    if target.exists():
-        if not (target / ".git").is_dir():
-            message = (
-                f"repository cache path exists but is not a git checkout: {target}"
-            )
-            raise ValueError(message)
-        return target
-    target.parent.mkdir(parents=True, exist_ok=True)
+    root = root_path.absolute()
     try:
+        with scan_directory(root):
+            pass
+        branch, commit = _git_revision(root)
+        gitignore = _read_gitignore(root)
+        files = sorted(_files(root, gitignore, max_file_size_bytes))
+        if commit == "unknown-commit":
+            commit = _unknown_revision(root, files, max_file_size_bytes)
+        repository = RepositoryIdentity(
+            name=root.name, root_path=root, branch=branch, commit_hash=commit
+        )
+    except OSError as error:
+        raise ValueError(DENIED) from error
+    return repository, files
+
+
+def _unknown_revision(root: Path, files: list[Path], max_file_size_bytes: int) -> str:
+    """Key graphs by source content when local Git metadata is unavailable."""
+    revision = sha256()
+    for path in files:
+        revision.update(sha256(path.relative_to(root).as_posix().encode()).digest())
+        try:
+            with open_file(root, path) as source:
+                content = source.read(max_file_size_bytes + 1)
+        except OSError:
+            revision.update(b"\x00")
+        else:
+            revision.update(b"\x01" + sha256(content).digest())
+    return f"unknown-commit-{revision.hexdigest()}"
+
+
+def _clone_github_repository(address: str, cache_dir: Path) -> Path:
+    cache = cache_dir.absolute()
+    target = cache / _checkout_name(address)
+    if target.exists() or target.is_symlink():
+        return http_repository_path(target, cache, cache)
+    try:
+        cache.mkdir(parents=True, exist_ok=True, mode=0o700)
+        with directory(cache):
+            pass
         subprocess.run(
-            ["git", "clone", "--depth", "1", address, str(target)],
+            [
+                "git",
+                "-c",
+                "http.followRedirects=false",
+                "clone",
+                "--depth",
+                "1",
+                "--",
+                address,
+                str(target),
+            ],
             check=True,
             capture_output=True,
             text=True,
+            cwd=cache,
+            env={
+                "PATH": os.defpath,
+                "GIT_CONFIG_GLOBAL": os.devnull,
+                "GIT_CONFIG_NOSYSTEM": "1",
+                "GIT_CEILING_DIRECTORIES": str(cache.parent),
+                "GIT_TERMINAL_PROMPT": "0",
+                "GIT_ALLOW_PROTOCOL": "https",
+            },
         )
+        with directory(target / ".git") as fd:
+            flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY
+            with os.fdopen(
+                os.open("rdr-origin", flags, 0o600, dir_fd=fd), "w"
+            ) as marker:
+                marker.write(address)
     except (OSError, subprocess.CalledProcessError) as error:
-        detail = _subprocess_error_message(error)
-        message = f"could not clone repository URL: {detail}"
-        raise ValueError(message) from error
+        raise ValueError("Could not clone public GitHub repository.") from error
     return target
-
-
-def _subprocess_error_message(error: OSError | subprocess.CalledProcessError) -> str:
-    if isinstance(error, subprocess.CalledProcessError):
-        return (error.stderr or error.stdout or str(error)).strip()
-    return str(error)
 
 
 def parse_files(paths: list[Path], repository: RepositoryIdentity) -> ParsedFiles:
@@ -209,7 +298,7 @@ def can_reuse_index(
 
 def parse_file(path: Path, repository: RepositoryIdentity) -> list[ParsedChunk]:
     """Parse one file relative to the repository root."""
-    source = path.read_text(encoding="utf-8")
+    source = read_source(repository.root_path, path)
     relative_path = path.relative_to(repository.root_path).as_posix()
     suffix = path.suffix.lower()
     if suffix == ".py":
@@ -402,42 +491,66 @@ def _parse_markdown(
     return chunks
 
 
-def _git_value(root: Path, label: str, arguments: list[str]) -> str:
+def _git_revision(root: Path) -> tuple[str, str]:
+    """Inspect only this root's metadata, without invoking Git on untrusted trees."""
+    unknown = ("unknown-branch", "unknown-commit")
+    git = root / ".git"
     try:
-        result = subprocess.run(
-            ["git", "-C", str(root), *arguments],
-            check=True,
-            capture_output=True,
-            text=True,
-        )
-    except (OSError, subprocess.CalledProcessError):
-        return f"unknown-{label}"
-    return result.stdout.strip() or f"unknown-{label}"
+        with open_file(root, git / "HEAD") as stream:
+            commit = stream.read(1024).decode().strip()
+        branch = "HEAD"
+        if commit.startswith("ref: refs/heads/"):
+            ref = commit.removeprefix("ref: ")
+            branch = ref.removeprefix("refs/heads/")
+            if not branch or ".." in ref or any(c.isspace() for c in ref):
+                return unknown
+            try:
+                with open_file(root, git / ref) as stream:
+                    commit = stream.read(128).decode().strip()
+            except FileNotFoundError:
+                with open_file(root, git / "packed-refs") as stream:
+                    for line in stream:
+                        fields = line.decode().split()
+                        if len(fields) == 2 and fields[1] == ref:
+                            commit = fields[0]
+                            break
+        if re.fullmatch(r"[a-f0-9]{40}(?:[a-f0-9]{24})?", commit):
+            return branch, commit
+    except (OSError, ValueError):
+        pass
+    return unknown
 
 
 def _read_gitignore(root: Path) -> PathSpec:
-    gitignore_path = root / ".gitignore"
-    if not gitignore_path.is_file():
+    try:
+        lines = read_source(root, root / ".gitignore").splitlines()
+    except OSError:
         return PathSpec([])
-    return PathSpec.from_lines(
-        GitWildMatchPattern,
-        gitignore_path.read_text(encoding="utf-8").splitlines(),
-    )
+    return PathSpec.from_lines(GitWildMatchPattern, lines)
 
 
-def _is_eligible(
-    path: Path, root: Path, gitignore: PathSpec, max_file_size_bytes: int
-) -> bool:
-    if not path.is_file() or path.suffix.lower() not in SUPPORTED_SUFFIXES:
-        return False
-    relative_path = path.relative_to(root)
-    if any(part in IGNORED_DIRECTORY_NAMES for part in relative_path.parts):
-        return False
-    if gitignore.match_file(relative_path.as_posix()):
-        return False
-    if path.stat().st_size > max_file_size_bytes:
-        return False
-    return b"\x00" not in path.read_bytes()[:8_192]
+def _files(root: Path, gitignore: PathSpec, limit: int) -> Iterator[Path]:
+    pending = [root]
+    while pending:
+        folder = pending.pop()
+        with scan_directory(folder) as handle, os.scandir(handle) as entries:
+            for entry in entries:
+                path = folder / entry.name
+                if entry.is_dir(follow_symlinks=False):
+                    if (
+                        entry.name not in IGNORED_DIRECTORY_NAMES
+                        and not entry.is_junction()
+                    ):
+                        pending.append(path)
+                elif (
+                    entry.is_file(follow_symlinks=False)
+                    and path.suffix.lower() in SUPPORTED_SUFFIXES
+                    and not gitignore.match_file(path.relative_to(root).as_posix())
+                ):
+                    with open_file(root, path) as stream:
+                        size = os.fstat(stream.fileno()).st_size
+                        if size <= limit and b"\x00" not in stream.read(8192):
+                            yield path
 
 
 def _source_slice(lines: list[str], start_line: int, end_line: int) -> str:

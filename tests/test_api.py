@@ -4,6 +4,7 @@ import asyncio
 import json
 import os
 import subprocess
+from collections.abc import Callable
 from datetime import UTC, datetime
 from decimal import Decimal
 from importlib.metadata import version
@@ -587,14 +588,14 @@ async def test_ingest_job_returns_before_background_work_runs(
     ) as client:
         response = await client.post(
             "/repositories/ingest-jobs",
-            json={"repository_address": "/tmp/sample-repo"},
+            json={"repository_address": "."},
         )
 
     assert response.status_code == 202
     body = response.json()
     assert body["job_id"]
     assert body["status"] == "queued"
-    assert body["repository_address"] == "/tmp/sample-repo"
+    assert body["repository_address"] == "."
     assert body["summary"] is None
     assert body["error_detail"] is None
     assert len(started) == 1
@@ -621,7 +622,7 @@ async def test_ingest_job_polling_returns_completed_summary(
 
     monkeypatch.setattr(api_module, "_ingest_repository_sync", lambda *_args: summary)
     app = create_app(
-        settings=Settings(repository_root=Path(".")),
+        settings=Settings(repository_root=tmp_path),
         database=FakeDatabase(healthy=True),
         generator=FakeGenerator(),
         research_agent=FakeResearchAgent(),
@@ -676,7 +677,7 @@ async def test_ingest_job_records_retryable_failure(
     ) as client:
         created = await client.post(
             "/repositories/ingest-jobs",
-            json={"repository_address": "/tmp/missing-repo"},
+            json={"repository_address": "."},
         )
         response = await client.get(
             f"/repositories/ingest-jobs/{created.json()['job_id']}"
@@ -698,7 +699,7 @@ async def test_ingest_job_skips_existing_git_revision(tmp_path: Path) -> None:
     database.existing_chunk_count = 7
     store = FakeRecordingStore()
     app = create_app(
-        settings=Settings(repository_root=Path(".")),
+        settings=Settings(repository_root=tmp_path),
         database=database,
         generator=FakeGenerator(),
         research_agent=FakeResearchAgent(),
@@ -747,7 +748,7 @@ async def test_ingest_job_cancel_marks_queued_job_cancelled() -> None:
     ) as client:
         created = await client.post(
             "/repositories/ingest-jobs",
-            json={"repository_address": "/tmp/sample-repo"},
+            json={"repository_address": "."},
         )
         response = await client.post(
             f"/repositories/ingest-jobs/{created.json()['job_id']}/cancel"
@@ -824,7 +825,7 @@ async def test_ingest_repository_indexes_local_repository_path(tmp_path: Path) -
     )
     database = FakeDatabase(healthy=True)
     app = create_app(
-        settings=Settings(repository_root=Path(".")),
+        settings=Settings(repository_root=tmp_path),
         database=database,
         generator=FakeGenerator(),
         research_agent=FakeResearchAgent(),
@@ -858,7 +859,7 @@ async def test_ingest_repository_skips_existing_git_revision(tmp_path: Path) -> 
     database = FakeDatabase(healthy=True)
     database.existing_chunk_count = 7
     app = create_app(
-        settings=Settings(repository_root=Path(".")),
+        settings=Settings(repository_root=tmp_path),
         database=database,
         generator=FakeGenerator(),
         research_agent=FakeResearchAgent(),
@@ -903,7 +904,7 @@ async def test_ingest_repository_returns_stable_error_for_missing_path(
         )
 
     assert response.status_code == 400
-    assert "repository path is not a directory" in response.json()["detail"]
+    assert response.json()["detail"] == "Repository location is not allowed."
 
 
 @pytest.mark.anyio
@@ -1578,3 +1579,95 @@ async def test_research_returns_stable_error_when_qdrant_is_unavailable() -> Non
             "request."
         )
     }
+
+
+@pytest.mark.anyio
+async def test_http_repository_boundary(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "allowed"
+    (root / "child").mkdir(parents=True)
+    other = tmp_path / "other"
+    other.mkdir()
+
+    def forbidden(*args: object, **kwargs: object) -> None:
+        pytest.fail("unexpected discovery or worker start")
+
+    database = FakeDatabase(healthy=True)
+    app = create_app(
+        settings=Settings(
+            repository_root=root, repository_cache_dir=tmp_path / "cache"
+        ),
+        database=database,
+        recording_store=FakeRecordingStore(),
+        graph_store=FakeGraphStore(exists=True),
+        ingestion_worker_starter=forbidden,
+    )
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://testserver"
+    ) as client:
+        for allowed in (".", "child", str(root / "child")):
+            response = await client.get(
+                "/repositories/graph-summary", params={"repository_path": allowed}
+            )
+            assert response.status_code == 200
+        monkeypatch.setattr(api_module, "discover_repository", forbidden)
+        for path in (other, tmp_path / "cache" / "unmanaged"):
+            responses = [
+                await client.get(
+                    "/repositories/graph-summary", params={"repository_path": str(path)}
+                )
+            ]
+            for route in ("/rag", "/research"):
+                responses.append(
+                    await client.post(
+                        route,
+                        json={
+                            "question": "What does it do?",
+                            "repository_path": str(path),
+                        },
+                    )
+                )
+            for route in ("/repositories/ingest", "/repositories/ingest-jobs"):
+                responses.append(
+                    await client.post(route, json={"repository_address": str(path)})
+                )
+            for response in responses:
+                assert response.status_code == 400
+                assert response.json() == {
+                    "detail": "Repository location is not allowed."
+                }
+        assert database.replaced_repository_id is None
+
+
+@pytest.mark.anyio
+async def test_worker_rechecks_repository_before_discovery(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    selected = tmp_path / "selected"
+    selected.mkdir()
+    queued: list[Callable[[], None]] = []
+
+    def forbidden(*args: object, **kwargs: object) -> None:
+        pytest.fail("unexpected repository access")
+
+    monkeypatch.setattr(api_module, "discover_repository", forbidden)
+    monkeypatch.setattr(api_module, "create_database", forbidden)
+    app = create_app(
+        settings=Settings(repository_root=tmp_path),
+        recording_store=FakeRecordingStore(),
+        ingestion_worker_starter=queued.append,
+    )
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://testserver"
+    ) as client:
+        response = await client.post(
+            "/repositories/ingest-jobs", json={"repository_address": "selected"}
+        )
+        assert response.status_code == 202
+        selected.rename(tmp_path / "original")
+        selected.symlink_to(tmp_path / "original")
+        queued.pop()()
+        job = await client.get("/repositories/ingest-jobs/" + response.json()["job_id"])
+        assert job.json()["status"] == "failed"
+        assert job.json()["error_detail"] == "Repository location is not allowed."

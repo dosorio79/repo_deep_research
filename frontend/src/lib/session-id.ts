@@ -1,18 +1,18 @@
 const SESSION_STORAGE_KEY = "repo-deep-research-session-id";
 
-export function getBrowserSessionId(): string {
-  if (typeof window === "undefined") {
-    return fallbackSessionId();
-  }
-
-  const existing = window.localStorage.getItem(SESSION_STORAGE_KEY);
+export function getBrowserSessionId(): string | undefined {
+  const storage = typeof window === "undefined" ? undefined : window.localStorage;
+  const existing = storage?.getItem(SESSION_STORAGE_KEY);
   if (existing) return existing;
 
-  const generated = globalThis.crypto?.randomUUID?.() ?? fallbackSessionId();
-  window.localStorage.setItem(SESSION_STORAGE_KEY, generated);
-  return generated;
-}
+  const crypto = globalThis.crypto;
+  if (!crypto) return undefined;
 
-function fallbackSessionId(): string {
-  return `session-${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
+  const generated =
+    crypto.randomUUID?.() ??
+    Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) =>
+      byte.toString(16).padStart(2, "0"),
+    ).join("");
+  storage?.setItem(SESSION_STORAGE_KEY, generated);
+  return generated;
 }

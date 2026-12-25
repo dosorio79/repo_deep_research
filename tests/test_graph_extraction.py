@@ -107,3 +107,17 @@ def test_service() -> None:
 def _write(path: Path, content: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(content, encoding="utf-8")
+
+
+def test_graph_refuses_replaced_directory(tmp_path: Path) -> None:
+    import pytest
+
+    folder = tmp_path / "src"
+    folder.mkdir()
+    (folder / "module.py").write_text("x = 1")
+    repository, files = discover_repository(tmp_path, 1024)
+    parsed = parse_files(files, repository)
+    folder.rename(tmp_path / "old")
+    folder.symlink_to(tmp_path / "old")
+    with pytest.raises(ValueError, match="not allowed"):
+        build_repository_graph(repository, files, parsed.chunks)
