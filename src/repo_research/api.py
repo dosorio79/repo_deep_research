@@ -21,6 +21,8 @@ from repo_research.config import Settings, load_dotenv_environment
 from repo_research.graph_models import GraphSummary
 from repo_research.ingestion import (
     discover_repository,
+    http_ingest_address,
+    http_repository_path,
     ingest_repository_if_needed,
     materialize_repository_address,
 )
@@ -256,9 +258,14 @@ def create_app(
             recording_store_instance = create_recording_store(app_settings)
         return recording_store_instance
 
-    def run_ingest_for_job(request: RepositoryIngestRequest) -> IngestSummary:
+    def run_ingest(request: RepositoryIngestRequest) -> IngestSummary:
+        address = http_ingest_address(
+            request.repository_address,
+            app_settings.repository_root,
+            app_settings.repository_cache_dir,
+        )
         return _ingest_repository_sync(
-            request,
+            address,
             app_settings,
             get_database(),
             get_graph_store(),
@@ -267,12 +274,12 @@ def create_app(
     if ingestion_worker_starter is None:
         ingestion_jobs = IngestionJobService(
             store=get_recording_store(),
-            run_ingest=run_ingest_for_job,
+            run_ingest=run_ingest,
         )
     else:
         ingestion_jobs = IngestionJobService(
             store=get_recording_store(),
-            run_ingest=run_ingest_for_job,
+            run_ingest=run_ingest,
             worker_starter=ingestion_worker_starter,
         )
     ingestion_jobs.interrupt_abandoned()
@@ -309,6 +316,14 @@ def create_app(
     async def start_repository_ingestion_job(
         request: RepositoryIngestRequest,
     ) -> IngestionJob:
+        try:
+            http_ingest_address(
+                request.repository_address,
+                app_settings.repository_root,
+                app_settings.repository_cache_dir,
+            )
+        except ValueError as error:
+            raise HTTPException(status_code=400, detail=str(error)) from error
         return ingestion_jobs.start(request)
 
     @app.get(
@@ -356,13 +371,7 @@ def create_app(
     )
     async def ingest_repository(request: RepositoryIngestRequest) -> IngestSummary:
         try:
-            return await _run_blocking(
-                _ingest_repository_sync,
-                request,
-                app_settings,
-                get_database(),
-                get_graph_store(),
-            )
+            return await _run_blocking(run_ingest, request)
         except ValueError as error:
             raise HTTPException(status_code=400, detail=str(error)) from error
         except ResponseHandlingException as error:
@@ -382,8 +391,12 @@ def create_app(
         operation_id="run_direct_rag",
     )
     async def rag(request: RagRequest) -> RagRunResult:
-        root_path = (request.repository_path or app_settings.repository_root).resolve()
         try:
+            root_path = http_repository_path(
+                request.repository_path,
+                app_settings.repository_root,
+                app_settings.repository_cache_dir,
+            )
             repository, _ = discover_repository(
                 root_path, app_settings.max_file_size_bytes
             )
@@ -430,8 +443,12 @@ def create_app(
         operation_id="run_agentic_research",
     )
     async def research(request: ResearchRequest) -> JSONResponse:
-        root_path = (request.repository_path or app_settings.repository_root).resolve()
         try:
+            root_path = http_repository_path(
+                request.repository_path,
+                app_settings.repository_root,
+                app_settings.repository_cache_dir,
+            )
             repository, _ = discover_repository(
                 root_path, app_settings.max_file_size_bytes
             )
@@ -482,12 +499,12 @@ def create_app(
     async def repository_graph_summary(
         repository_path: str | None = Query(default=None, min_length=1),
     ) -> GraphSummary:
-        root_path = (
-            Path(repository_path).resolve()
-            if repository_path
-            else app_settings.repository_root.resolve()
-        )
         try:
+            root_path = http_repository_path(
+                Path(repository_path) if repository_path else None,
+                app_settings.repository_root,
+                app_settings.repository_cache_dir,
+            )
             repository, _ = discover_repository(
                 root_path, app_settings.max_file_size_bytes
             )
@@ -659,15 +676,16 @@ async def _run_blocking[T](function: Callable[..., T], *args: object) -> T:
 
 
 def _ingest_repository_sync(
-    request: RepositoryIngestRequest,
+    address: Path | str,
     app_settings: Settings,
     database: RagDatabase,
     graph_store: RepositoryGraphStore,
 ) -> IngestSummary:
     """Run repository ingestion away from the async server event loop."""
-    root_path = materialize_repository_address(
-        request.repository_address,
-        app_settings.repository_cache_dir,
+    root_path = (
+        address
+        if isinstance(address, Path)
+        else materialize_repository_address(address, app_settings.repository_cache_dir)
     )
     repository, files = discover_repository(root_path, app_settings.max_file_size_bytes)
     return ingest_repository_if_needed(

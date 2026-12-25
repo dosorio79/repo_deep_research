@@ -23,7 +23,7 @@ class RepositoryIdentity(BaseModel):
     @property
     def repository_id(self) -> str:
         """Return a stable identifier for this local repository location."""
-        value = str(self.root_path.resolve())
+        value = str(self.root_path.absolute())
         return sha256(value.encode()).hexdigest()
 
 

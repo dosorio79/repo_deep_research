@@ -5,7 +5,12 @@ from pathlib import Path
 
 import pytest
 
-from repo_research.ingestion import discover_repository, materialize_repository_address
+from repo_research.ingestion import (
+    discover_repository,
+    http_ingest_address,
+    http_repository_path,
+    materialize_repository_address,
+)
 
 
 def test_discover_filters_ignored_binary_and_large_files(tmp_path: Path) -> None:
@@ -39,6 +44,8 @@ def test_materialize_repository_address_clones_public_github_url(
         check: bool,
         capture_output: bool,
         text: bool,
+        cwd: Path,
+        env: dict[str, str],
     ) -> subprocess.CompletedProcess[str]:
         calls.append(args)
         target = Path(args[-1])
@@ -54,12 +61,35 @@ def test_materialize_repository_address_clones_public_github_url(
 
     assert checkout.name.startswith("DataTalksClub-llm-zoomcamp-")
     assert (checkout / ".git").is_dir()
+
+    assert (
+        http_repository_path(checkout, tmp_path / "local", tmp_path / "cache")
+        == checkout
+    )
+    assert (
+        materialize_repository_address(
+            "https://github.com/DataTalksClub/llm-zoomcamp.git", tmp_path / "cache"
+        )
+        == checkout
+    )
+    (checkout / ".git" / "rdr-origin").unlink()
+    with pytest.raises(ValueError, match="not allowed"):
+        http_repository_path(checkout, tmp_path / "local", tmp_path / "cache")
+    with pytest.raises(ValueError, match="not allowed"):
+        http_ingest_address(
+            "https://github.com/DataTalksClub/llm-zoomcamp.git",
+            tmp_path / "local",
+            tmp_path / "cache",
+        )
     assert calls == [
         [
             "git",
+            "-c",
+            "http.followRedirects=false",
             "clone",
             "--depth",
             "1",
+            "--",
             "https://github.com/DataTalksClub/llm-zoomcamp.git",
             str(checkout),
         ]
@@ -70,6 +100,8 @@ def test_materialize_repository_address_clones_public_github_url(
     "address",
     [
         "https://example.com/owner/repo",
+        "http://github.com/owner/repo",
+        "https://github.com/owner/repo/tree/main",
         "https://gitlab.com/owner/repo",
     ],
 )

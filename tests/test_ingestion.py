@@ -164,3 +164,58 @@ def commit_test_repo(path: Path) -> None:
         check=True,
         capture_output=True,
     )
+
+
+def test_discovery_and_parsing_skip_links(tmp_path: Path) -> None:
+    from repo_research.ingestion import parse_files
+
+    root = tmp_path / "allowed"
+    root.mkdir()
+    source = root / "module.py"
+    source.write_text("a = 1")
+    (tmp_path / "ignore").write_text("module.py")
+    (root / ".gitignore").symlink_to(tmp_path / "ignore")
+    (root / "alias.py").symlink_to(source)
+    (root / "other").symlink_to(tmp_path)
+    repository, files = discover_repository(root, 1024)
+    assert files == [source]
+    source.rename(root / "old.py")
+    source.symlink_to(root / "old.py")
+    assert not parse_files(files, repository).chunks
+
+
+def test_discovery_uses_only_selected_git_metadata(tmp_path: Path) -> None:
+    child = tmp_path / "child"
+    child.mkdir()
+    (child / "module.py").touch()
+    commit_test_repo(tmp_path)
+    revision, _ = discover_repository(tmp_path, 1024)
+    assert len(revision.commit_hash) == 40
+    subprocess.run(["git", "-C", str(tmp_path), "pack-refs", "--all"], check=True)
+    assert discover_repository(tmp_path, 1024)[0] == revision
+    assert discover_repository(child, 1024)[0].commit_hash == "unknown-commit"
+    (child / ".git").symlink_to(tmp_path / ".git")
+    assert discover_repository(child, 1024)[0].commit_hash == "unknown-commit"
+
+
+def test_static_cli_fallback_is_unavailable_to_http(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from repo_research import repository_files
+    from repo_research.ingestion import (
+        http_ingest_address,
+        http_repository_path,
+        parse_files,
+    )
+
+    monkeypatch.setattr(repository_files, "HAS_SAFE_OPEN", False)
+    (tmp_path / "test.py").write_text("value = 1")
+    (tmp_path / "alias.py").symlink_to(tmp_path / "test.py")
+    repository, files = discover_repository(tmp_path, 1024)
+    assert files == [tmp_path / "test.py"]
+    assert parse_files(files, repository).chunks
+    cache = tmp_path.parent / "cache"
+    with pytest.raises(ValueError, match="not allowed"):
+        http_repository_path(None, tmp_path, cache)
+    with pytest.raises(ValueError, match="not allowed"):
+        http_ingest_address("https://github.com/example/project", tmp_path, cache)

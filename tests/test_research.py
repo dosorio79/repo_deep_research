@@ -695,6 +695,10 @@ def test_research_tools_block_file_reads_outside_root(tmp_path: Path) -> None:
 
     with pytest.raises(ValueError, match="cannot escape"):
         tools.read_file("../outside.py")
+    (tmp_path / "file.py").touch()
+    (tmp_path / "alias.py").symlink_to(tmp_path / "file.py")
+    with pytest.raises(ValueError):
+        tools.read_file("alias.py")
 
 
 def test_research_tools_read_file_adds_citable_evidence(tmp_path: Path) -> None:

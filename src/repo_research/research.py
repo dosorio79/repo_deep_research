@@ -39,6 +39,7 @@ from repo_research.models import (
 from repo_research.pricing import estimate_openai_price
 from repo_research.protocols import RepositoryGraphStore, RepositorySearcher
 from repo_research.rag import infer_rag_mode
+from repo_research.repository_files import DENIED, read_source
 from repo_research.telemetry import elapsed_ms, total_estimated_cost, usage_int
 
 
@@ -125,7 +126,7 @@ class ResearchToolContext:
     ) -> None:
         self._database = database
         self._repository = repository
-        self._root_path = root_path.resolve()
+        self._root_path = root_path.absolute()
         self._request = request
         self._next_evidence_index = 1
         self._evidence_by_id: dict[str, ToolEvidence] = {}
@@ -205,7 +206,10 @@ class ResearchToolContext:
         """Read a repository file slice without allowing root escape."""
         self._consume_tool_call(kind="file_read")
         target = self._safe_repository_path(relative_path)
-        lines = target.read_text(encoding="utf-8").splitlines()
+        try:
+            lines = read_source(self._root_path, target).splitlines()
+        except OSError as error:
+            raise ValueError(DENIED) from error
         if not lines:
             lines = [""]
         start = max(1, start_line or 1)
@@ -461,11 +465,9 @@ class ResearchToolContext:
         return evidence_id
 
     def _safe_repository_path(self, relative_path: str) -> Path:
-        target = (self._root_path / relative_path).resolve()
-        if target != self._root_path and self._root_path not in target.parents:
+        target = (self._root_path / relative_path).absolute()
+        if ".." in target.parts or self._root_path not in target.parents:
             raise ValueError("repository file read cannot escape the repository root")
-        if not target.is_file():
-            raise ValueError(f"repository file does not exist: {relative_path}")
         return target
 
 
@@ -499,7 +501,7 @@ class BoundedResearchService:
                 "session_id": request.session_id or uuid4().hex,
             }
         )
-        root_path = (request.repository_path or repository.root_path).resolve()
+        root_path = (request.repository_path or repository.root_path).absolute()
         tools: ResearchToolContext | None = None
         model_usage: list[ModelUsage] = []
         latency_ms_model: int | None = None
@@ -596,7 +598,7 @@ class BoundedResearchService:
                 "session_id": request.session_id or uuid4().hex,
             }
         )
-        root_path = (request.repository_path or repository.root_path).resolve()
+        root_path = (request.repository_path or repository.root_path).absolute()
         tools: ResearchToolContext | None = None
         model_usage: list[ModelUsage] = []
         latency_ms_model: int | None = None

@@ -216,3 +216,38 @@ The project uses two long-lived branches:
 Feature branches start from `dev`. Promote to production with a pull request
 from `dev` to `main`, then tag `main` with the release version. The current
 release is `v0.6.5`.
+
+## Repository access and upgrade from v0.6.6
+
+Set `RDR_REPOSITORY_ROOT` to a directory whose **entire contents** may be
+read by API clients. Keep credentials, service data and private files outside
+that directory. Compose mounts `REPOSITORY_PATH` read-only at `/repository`.
+Use a POSIX host, WSL or the Linux container for descriptor-relative access.
+Native Windows lacks these Python file descriptor operations. HTTP repository
+requests there return 400. The local CLI still supports explicit paths on
+trusted, static Windows trees. Keep them unchanged throughout each command.
+Keep the configured roots and their parent directories under operator control.
+
+Public clones use a separate service-owned `RDR_REPOSITORY_CACHE_DIR`
+(default `~/.cache/repo_research/repositories` under the service account).
+Remove the old in-tree cache override or point it to a new private directory
+outside the served tree. Move legacy caches out of the served tree and retain
+them for review. Ingest their public URLs again to create verified cache
+entries. The service only reuses checkouts it marked after a successful clone.
+
+If previous versions handled untrusted inputs, stop serving requests and
+rebuild **both** stores before allowing access. For example, set these in the
+API environment (Compose reads `.env.local`) and use the same settings for
+any CLI working with that index.
+
+```dotenv
+RDR_QDRANT_COLLECTION=repo_chunks_v067_clean
+RDR_REPOSITORY_GRAPH_DIR=/var/lib/repo_research/graphs-v067-clean
+```
+
+Choose an unused collection and an empty, persistent, service-writable graph
+directory outside the source tree. Restart the API with those settings,
+re-ingest every approved source, and check its graph summary. For a known
+commit the first ingestion should report both updates and the repeat should
+reuse both stores. Preserve the previous collection and graphs separately.
+Reusing them could serve earlier chunks even at the same commit.
